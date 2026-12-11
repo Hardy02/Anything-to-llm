@@ -12,7 +12,7 @@ function nnWorkerMain() {
   // Tests can set self.NN_FLOAT = Float64Array to check gradients exactly.
   const F = self.NN_FLOAT || Float32Array;
   const LN2 = Math.LN2;
-  const MAX_VOCAB = 8192;              // token ids must fit in a Uint16Array
+  const MAX_VOCAB = 65536;             // token ids must fit in a Uint16Array
   const MAX_BASE_CHARS = 1024;         // characters kept as single tokens
   const BPE_SAMPLE = 1 << 21;          // BPE merges are learned from the first 2M characters
   const UNK = "�";                // token for characters that are not in the vocabulary
@@ -896,7 +896,15 @@ function nnWorkerMain() {
         for (let i = 1; i < V; i++) if (probs[i] > probs[next]) next = i;
       } else {
         let cut = 0;
-        if (m.topK > 0 && m.topK < V) cut = Array.from(probs).sort((a, b) => b - a)[m.topK - 1];
+        if ((m.topK > 0 && m.topK < V) || (m.topP > 0 && m.topP < 1)) {
+          const sorted = Array.from(probs).sort((a, b) => b - a);
+          if (m.topK > 0 && m.topK < V) cut = sorted[m.topK - 1];
+          // Top-p: keep the smallest group of most likely tokens whose chances add up to p.
+          if (m.topP > 0 && m.topP < 1) {
+            let acc = 0;
+            for (let i = 0; i < sorted.length; i++) { acc += sorted[i]; if (acc >= m.topP) { cut = Math.max(cut, sorted[i]); break; } }
+          }
+        }
         let sum = 0;
         for (let i = 0; i < V; i++) {
           sampled[i] = probs[i] >= cut ? Math.pow(probs[i], 1 / m.temp) : 0;

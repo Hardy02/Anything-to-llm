@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anything-to-llm"
+dynamic = ["version"]
+description = "Train your own GPT-style language model on your own computer."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+  "torch>=2.2",
+  "numpy",
+  "tokenizers>=0.15",
+  "safetensors",
+  "gguf>=0.10",
+]
+
+[project.scripts]
+anything-to-llm = "anything_llm.__main__:main"
+
+[tool.setuptools]
+packages = ["anything_llm"]
+
+[tool.setuptools.dynamic]
+version = { attr = "anything_llm.__version__" }
+
+[tool.setuptools.package-data]
+anything_llm = ["static/*"]

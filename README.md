@@ -5,6 +5,7 @@ The site has three pages:
 - **Build a tiny LLM** (`index.html`): turn any text into a tiny language model you can chat with. It is a fun way to learn how large language models work.
 - **Train a neural LLM** (`train.html`, advanced): train a real transformer, like GPT, from scratch in your browser. You see tokenization, the cross-entropy loss, gradient descent, compression and distillation.
 - **Chat with a book** (`rag.html`): upload a book and ask a real AI about it. A small AI model runs in your browser with [WebLLM](https://github.com/mlc-ai/web-llm), and the page uses retrieval-augmented generation (RAG).
+- **Desktop app** (`desktop/`): the offline version of *Train a neural LLM*, with an installer for Windows, Mac and Linux. It uses PyTorch (and your graphics card, if you have one), so it is much faster, it has no size limits, and it saves models in the standard Hugging Face format and as GGUF files for LM Studio and Ollama. See [desktop/README.md](desktop/README.md). Download it from the [Releases page](https://github.com/Hardy02/Anything-to-llm/releases/latest).
 
 **Live site:** https://hardy02.github.io/Anything-to-llm/ (after GitHub Pages is turned on, see below)
 
@@ -45,11 +46,11 @@ Everything runs in your browser, in a Web Worker. Your text is never uploaded.
 
 This page builds a model the way real language models are built:
 
-1. **Tokenize.** Pick single characters, or byte-pair encoding (BPE) subwords like GPT, with a vocabulary of 256 to 4,096 tokens. BPE starts with characters and keeps joining the most common pair of neighbouring tokens. The text is split 90% for training and 10% for validation.
-2. **Design the network.** A decoder-only transformer like GPT-2: token and position embeddings, then blocks of LayerNorm → causal multi-head self-attention → residual → LayerNorm → MLP (GELU) → residual, then a final LayerNorm and an output layer that shares weights with the token embeddings. You choose the layers, width, heads and context length.
+1. **Tokenize.** Pick single characters, or byte-pair encoding (BPE) subwords like GPT, with any vocabulary size up to 65,536 tokens. BPE starts with characters and keeps joining the most common pair of neighbouring tokens. The text is split 90% for training and 10% for validation.
+2. **Design the network.** A decoder-only transformer like GPT-2: token and position embeddings, then blocks of LayerNorm → causal multi-head self-attention → residual → LayerNorm → MLP (GELU) → residual, then a final LayerNorm and an output layer that shares weights with the token embeddings. You choose the layers, width, heads and context length. There are no upper limits: only your computer's memory.
 3. **Pre-train.** The loss is the cross-entropy: the average of −log₂ p(the real next token), in bits per token. Every layer has a hand-written backward pass (backpropagation, based on [llm.c](https://github.com/karpathy/llm.c)). The optimiser is AdamW with warm-up, cosine decay and gradient clipping. A live chart shows the training and validation loss against baselines: a uniform guess, token counts with no context, and gzip.
 4. **Compression.** The validation loss is also the size the model could compress new text to (with arithmetic coding). The page compares it with gzip, and with the "zipping" trick from *Language Trees and Zipping* (gzip after reading the training text). "See the loss, token by token" colours each token by its information, −log₂ p.
-5. **Generate** with temperature and top-k. Click a token to see the full distribution, its information in bits, and the entropy.
+5. **Generate** with temperature, top-k and top-p (nucleus sampling). Click a token to see the full distribution, its information in bits, and the entropy.
 6. **Distill** the model into a smaller student. The student learns the teacher's whole distribution, with cross-entropy H(teacher, student) or KL divergence as the loss (and an optional temperature τ). You can also train the same student with no teacher, to compare. The chart shows cross-entropy, KL divergence and the teacher's entropy: KL = cross-entropy − entropy. Both losses give the same gradient.
 7. **Save or load** a model as a JSON file (settings, tokenizer and weights).
 
