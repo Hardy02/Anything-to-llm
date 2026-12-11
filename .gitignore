@@ -1,0 +1,4 @@
+desktop/build/work/
+desktop/dist/
+__pycache__/
+*.egg-info/
