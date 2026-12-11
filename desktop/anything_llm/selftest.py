@@ -37,12 +37,12 @@ def main() -> int:
     assert h["train"] and h["val"], "no loss history"
     assert h["train"][-1][1] < h["train"][0][1], "the loss did not go down"
     out = "".join(d["t"] for d in eng.generate("The quick", max_tokens=20, temperature=0.8, top_p=0.9, top_k=50, seed=1))
-    print("  generated:", repr(out[:60]))
+    print("  generated:", ascii(out[:60]))
     name = eng.md.path.name
     eng.close_model()
     eng.open_model(name, "cpu")
     out2 = "".join(d["t"] for d in eng.generate("The quick", max_tokens=5, temperature=0))
-    print("  reloaded, greedy:", repr(out2))
+    print("  reloaded, greedy:", ascii(out2))
     z = eng.export_zip(name)
     g = E.export_gguf(name, "f16")
     print(f"  exported {z.name} ({z.stat().st_size:,} bytes) and {g.name} ({g.stat().st_size:,} bytes)")
