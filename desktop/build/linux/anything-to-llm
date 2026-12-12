@@ -1,0 +1,4 @@
+#!/bin/sh
+# Starts Anything to LLM. It opens in your web browser.
+DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+exec "$DIR/python/bin/python3" -m anything_llm "$@"

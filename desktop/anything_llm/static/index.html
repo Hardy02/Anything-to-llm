@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anything to LLM</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><img src="icon.svg" alt="" width="26" height="26"> Anything to LLM <span class="muted small" id="version"></span></div>
+    <div class="top-right">
+      <span class="pill" id="current-pill">No model open</span>
+      <span class="pill" id="device-pill"></span>
+      <button class="btn ghost small" id="quit-btn" title="Save and close the app">Quit</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="side">
+      <button class="nav active" data-view="models">My models</button>
+      <button class="nav" data-view="new">New model</button>
+      <button class="nav" data-view="train">Train</button>
+      <button class="nav" data-view="generate">Generate</button>
+      <button class="nav" data-view="settings">Settings &amp; GPU</button>
+      <div class="side-job hidden" id="side-job">
+        <div class="small" id="side-job-label"></div>
+        <div class="bar"><div class="fill" id="side-job-fill"></div></div>
+      </div>
+    </nav>
+
+    <main>
+      <!-- MY MODELS -->
+      <section class="view" id="view-models">
+        <h1>My models</h1>
+        <p class="muted">Every model is a folder on your computer, saved in the normal Hugging Face GPT-2 format. You can keep them, copy them, share them, and use them in other programs.</p>
+        <div class="row gap">
+          <button class="btn primary" data-go="new">+ New model</button>
+          <label class="btn ghost file-btn">Import a model…<input type="file" id="import-file" accept=".json,.zip"></label>
+          <button class="btn ghost" id="open-home">Open the models folder</button>
+        </div>
+        <p class="hint">Import: a <code>.json</code> file downloaded from the web page's "Train a neural LLM" step, or a <code>.zip</code> exported from this app.</p>
+        <div id="model-list" class="model-list"></div>
+      </section>
+
+      <!-- NEW MODEL -->
+      <section class="view hidden" id="view-new">
+        <h1>New model</h1>
+        <div class="card">
+          <h2><span class="step">1</span> Text to learn from</h2>
+          <div class="row gap">
+            <label class="btn ghost file-btn">Add text files…<input type="file" id="new-files" multiple accept=".txt,.md,.csv,.srt,.py,.js,.html,.xml,.tex,.rst,.log,text/*"></label>
+            <label class="btn ghost file-btn">Add a whole folder…<input type="file" id="new-folder" webkitdirectory multiple></label>
+            <span class="muted small" id="new-total"></span>
+          </div>
+          <div class="drop" id="new-drop">Drop text files here</div>
+          <ul class="files" id="new-file-list"></ul>
+          <details>
+            <summary>Or type / paste text</summary>
+            <textarea id="new-paste" placeholder="Paste any text here. There is no size limit."></textarea>
+          </details>
+          <label class="check"><input type="checkbox" id="new-gutenberg" checked> Remove Project Gutenberg licence text</label>
+        </div>
+
+        <div class="card">
+          <h2><span class="step">2</span> Tokenizer</h2>
+          <div class="grid">
+            <div class="field"><label for="tok-kind">Kind</label>
+              <select id="tok-kind">
+                <option value="bpe" selected>Subwords (byte-level BPE, like GPT-2)</option>
+                <option value="bytes">Single bytes (characters)</option>
+              </select></div>
+            <div class="field" id="tok-vocab-field"><label for="tok-vocab">Vocabulary size</label>
+              <input type="number" id="tok-vocab" min="258" step="1" value="8192" list="vocab-sizes">
+              <datalist id="vocab-sizes"><option value="1024"><option value="4096"><option value="8192"><option value="16384"><option value="32000"><option value="50257"><option value="65536"><option value="100000"></datalist></div>
+            <div class="field"><label for="val-frac">Validation share</label>
+              <input type="number" id="val-frac" min="0" max="0.5" step="0.01" value="0.05"></div>
+          </div>
+          <p class="hint">GPT-2 has 50,257 tokens. A bigger vocabulary needs more text to learn well. The validation text is held back to check the model is learning, not just memorising.</p>
+        </div>
+
+        <div class="card">
+          <h2><span class="step">3</span> Network size</h2>
+          <div class="presets" id="presets"></div>
+          <div class="grid">
+            <div class="field"><label for="a-layer">Layers</label><input type="number" id="a-layer" min="1" step="1" value="6"></div>
+            <div class="field"><label for="a-embd">Width</label><input type="number" id="a-embd" min="1" step="1" value="384"></div>
+            <div class="field"><label for="a-head">Attention heads</label><input type="number" id="a-head" min="1" step="1" value="6"></div>
+            <div class="field"><label for="a-ctx">Context (tokens)</label><input type="number" id="a-ctx" min="1" step="1" value="256"></div>
+            <div class="field"><label for="a-drop">Dropout</label><input type="number" id="a-drop" min="0" max="0.99" step="0.05" value="0"></div>
+          </div>
+          <p class="arch-sum" id="arch-sum"></p>
+        </div>
+
+        <div class="card">
+          <div class="row gap">
+            <div class="field grow"><label for="new-name">Name</label><input type="text" id="new-name" value="My model"></div>
+            <button class="btn primary big" id="create-btn">Create model</button>
+          </div>
+          <div class="job-box hidden" id="create-job"></div>
+        </div>
+      </section>
+
+      <!-- TRAIN -->
+      <section class="view hidden" id="view-train">
+        <h1>Train <span class="muted" id="train-model-name"></span></h1>
+        <div class="empty hidden" id="train-empty">Open or create a model first.</div>
+        <div id="train-body">
+          <div class="card">
+            <div class="grid">
+              <div class="field"><label for="t-steps">Steps</label><input type="number" id="t-steps" min="1" step="1" value="2000"></div>
+              <div class="field"><label for="t-batch">Batch size</label><input type="number" id="t-batch" min="1" step="1" value="32"></div>
+              <div class="field"><label for="t-accum">Gradient accumulation</label><input type="number" id="t-accum" min="1" step="1" value="1"></div>
+              <div class="field"><label for="t-lr">Learning rate</label><input type="number" id="t-lr" min="0" step="any" value="0.001"></div>
+              <div class="field"><label for="t-minlr">Final LR (× start)</label><input type="number" id="t-minlr" min="0" max="1" step="any" value="0.1"></div>
+              <div class="field"><label for="t-warmup">Warm-up steps</label><input type="number" id="t-warmup" min="0" step="1" value="100"></div>
+              <div class="field"><label for="t-wd">Weight decay</label><input type="number" id="t-wd" min="0" step="any" value="0.1"></div>
+              <div class="field"><label for="t-clip">Gradient clip</label><input type="number" id="t-clip" min="0" step="any" value="1"></div>
+              <div class="field"><label for="t-eval">Check every (steps)</label><input type="number" id="t-eval" min="1" step="1" value="100"></div>
+              <div class="field"><label for="t-save">Save every (steps)</label><input type="number" id="t-save" min="1" step="1" value="500"></div>
+              <div class="field"><label for="t-device">Device</label><select id="t-device"></select></div>
+              <div class="field"><label for="t-prec">Precision</label>
+                <select id="t-prec"><option value="auto">Automatic</option><option value="fp32">32-bit (fp32)</option><option value="bf16">bfloat16 (fast on new GPUs)</option><option value="fp16">16-bit (fp16)</option></select></div>
+            </div>
+            <p class="hint">Each step uses <em>batch size × accumulation × context</em> tokens. A bigger batch learns more per step. If the graphics card runs out of memory, use a smaller batch and more accumulation: it gives the same result. The model is saved every few steps and when you press Pause, so you never lose work.</p>
+            <div class="row gap">
+              <button class="btn primary big" id="train-btn">Start training</button>
+              <button class="btn ghost hidden" id="stop-btn">Pause and save</button>
+              <span class="small muted" id="train-note"></span>
+            </div>
+            <div class="bar big hidden" id="train-bar"><div class="fill" id="train-fill"></div></div>
+          </div>
+          <div class="card">
+            <div class="tiles" id="tiles"></div>
+            <canvas id="chart" height="320"></canvas>
+            <div class="legend"><span class="k train"></span> training loss <span class="k val"></span> validation loss (bits per token; lower is better)</div>
+          </div>
+          <div class="card">
+            <h2>More text</h2>
+            <p class="muted small">Keep training this model on new text. The model keeps its tokenizer.</p>
+            <div class="row gap">
+              <label class="btn ghost file-btn">Add text files…<input type="file" id="more-files" multiple></label>
+              <label class="check"><input type="checkbox" id="more-replace"> Replace the old text (otherwise add to it)</label>
+            </div>
+            <div class="job-box hidden" id="more-job"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- GENERATE -->
+      <section class="view hidden" id="view-generate">
+        <h1>Generate <span class="muted" id="gen-model-name"></span></h1>
+        <div class="empty hidden" id="gen-empty">Open or create a model first.</div>
+        <div class="gen-layout" id="gen-body">
+          <div class="card gen-main">
+            <textarea id="gen-prompt" placeholder="Type the start of a text (or leave it empty), then press Generate."></textarea>
+            <div class="row gap">
+              <button class="btn primary" id="gen-btn">Generate</button>
+              <button class="btn ghost hidden" id="gen-stop">Stop</button>
+              <button class="btn ghost" id="gen-clear">Clear</button>
+              <button class="btn ghost" id="gen-copy">Copy</button>
+              <label class="check"><input type="checkbox" id="gen-color"> Colour by probability</label>
+              <span class="small muted" id="gen-stats"></span>
+            </div>
+            <div class="gen-out" id="gen-out"></div>
+          </div>
+          <aside class="card gen-side">
+            <h2>Sampling</h2>
+            <div class="field"><label for="g-temp">Temperature <span class="val" id="g-temp-v"></span></label><input type="range" id="g-temp" min="0" max="300" value="80"><input type="number" class="mini" id="g-temp-n" min="0" step="0.05" value="0.8"></div>
+            <div class="field"><label for="g-topp">Top-p (nucleus) <span class="val" id="g-topp-v"></span></label><input type="range" id="g-topp" min="1" max="100" value="95"><input type="number" class="mini" id="g-topp-n" min="0" max="1" step="0.01" value="0.95"></div>
+            <div class="field"><label for="g-topk">Top-k (0 = off)</label><input type="number" id="g-topk" min="0" step="1" value="0"></div>
+            <div class="field"><label for="g-minp">Min-p (0 = off)</label><input type="number" id="g-minp" min="0" max="1" step="0.01" value="0"></div>
+            <div class="field"><label for="g-rep">Repetition penalty (1 = off)</label><input type="number" id="g-rep" min="0.1" step="0.05" value="1"></div>
+            <div class="field"><label for="g-len">Max new tokens (0 = no limit)</label><input type="number" id="g-len" min="0" step="1" value="300"></div>
+            <div class="field"><label for="g-seed">Seed (empty = random)</label><input type="number" id="g-seed" step="1"></div>
+            <label class="check"><input type="checkbox" id="g-eot" checked> Stop at end of text</label>
+            <p class="hint">Temperature 0 always picks the most likely token. Top-p keeps the smallest set of likely tokens whose chances add up to p. Min-p drops tokens less likely than p × the top token. These change how a token is picked, not what the model believes.</p>
+            <div class="inspect" id="inspect"><span class="muted small">Click a generated piece of text to see what else the model considered.</span></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="view hidden" id="view-settings">
+        <h1>Settings &amp; GPU</h1>
+        <div class="card" id="sys-card"></div>
+        <div class="card" id="gpu-card"></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

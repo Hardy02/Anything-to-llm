@@ -2,13 +2,8 @@
 (() => {
   "use strict";
 
-  const MAX_CHARS = 20_000_000;
-  const LAYERS = [1, 2, 3, 4, 6, 8];
-  const WIDTHS = [32, 48, 64, 96, 128, 192, 256];
-  const HEADS = [1, 2, 4, 6, 8];
-  const CONTEXTS = [16, 32, 64, 96, 128, 256];
-  const TOPK = [0, 1, 3, 5, 10, 20, 50];
-  const LENGTHS = [0, 25, 50, 100, 200, 300, 500, 750, 1000];
+  // There are no size limits: every setting is a free number. Only the computer's memory sets the limit.
+  const int = (x, min, dflt) => { const n = Math.floor(+x); return Number.isFinite(n) && n >= min ? n : dflt; };
   const ARCH_PRESETS = [
     { name: "Tiny", note: "fast: a few minutes", L: 2, C: 64, NH: 4, T: 64, steps: 600, B: 16, lr: 0.003 },
     { name: "Small", note: "better: about 3× slower", L: 3, C: 96, NH: 4, T: 96, steps: 1000, B: 16, lr: 0.002 },
@@ -37,7 +32,7 @@
     anaOut: $("analysis-out"), anaDetail: $("analysis-detail"),
     genCard: $("gen-card"), genOut: $("gen-out"), genForm: $("gen-form"), genInput: $("gen-input"), genBtn: $("gen-btn"),
     genStop: $("gen-stop"), genClear: $("gen-clear"), genWhich: $("gen-which"), genTemp: $("gen-temp"), genTempVal: $("gen-temp-val"),
-    genTopk: $("gen-topk"), genTopkVal: $("gen-topk-val"), genLen: $("gen-len"), genLenVal: $("gen-len-val"), genInspector: $("gen-inspector"),
+    genTopk: $("gen-topk"), genTopkVal: $("gen-topk-val"), genTopp: $("gen-topp"), genToppVal: $("gen-topp-val"), genLen: $("gen-len"), genLenVal: $("gen-len-val"), genInspector: $("gen-inspector"),
     distillCard: $("distill-card"), studentPresets: $("student-presets"), sLayers: $("s-layers"), sWidth: $("s-width"), sHeads: $("s-heads"),
     dSteps: $("d-steps"), dTau: $("d-tau"), dArch: $("d-arch-summary"), distillBtn: $("distill-btn"), dpauseBtn: $("dpause-btn"),
     distillEta: $("distill-eta"), distillProgress: $("distill-progress"), distillFill: $("distill-progress-fill"), distillLabel: $("distill-progress-label"),
@@ -143,11 +138,6 @@
   function enableCard(card, on) { card.classList.toggle("disabled", !on); }
   function probClass(p) { return p >= 0.8 ? "p-hi" : p >= 0.25 ? "p-mid" : "p-lo"; }
   function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-  function fillSelect(sel, values, label, value) {
-    sel.innerHTML = values.map(v => `<option value="${v}">${label ? label(v) : v}</option>`).join("");
-    if (value != null) sel.value = value;
-  }
-
   function paramCount(c) {
     return c.V * c.C + c.T * c.C + c.L * (12 * c.C * c.C + 13 * c.C) + 2 * c.C;
   }
@@ -218,8 +208,7 @@
     else if (state.source === "sample") n = sampleText(state.sampleId).length;
     else n = el.text.value.length;
     state.chars = n;
-    el.counter.textContent = `${about}${n.toLocaleString()} characters` + (n > MAX_CHARS ? ` (only the first ${MAX_CHARS.toLocaleString()} will be used)` : "");
-    el.counter.classList.toggle("over", n > MAX_CHARS);
+    el.counter.textContent = `${about}${n.toLocaleString()} characters`;
     refreshButtons();
   }
 
@@ -228,7 +217,6 @@
     if (state.source === "sample") return sampleText(state.sampleId);
     let out = "";
     for (const f of state.files) {
-      if (out.length >= MAX_CHARS) break;
       out += (out ? "\n\n" : "") + await f.text();
     }
     return out;
@@ -241,13 +229,12 @@
     if (state.model && !reuse && !confirm("Tokenizing again makes a new tokenizer, so the current model will be deleted. Continue?")) return;
     let text = await currentText();
     if (!text.trim()) return;
-    if (text.length > MAX_CHARS) text = text.slice(0, MAX_CHARS);
     state.tokenizing = true;
     refreshButtons();
     show(el.tokProgress, true);
     setBar(el.tokFill, el.tokLabel, 0, "Starting…");
     try {
-      const res = await call({ type: "tokenize", text, kind: el.tokKind.value, vocabSize: +el.vocabSize.value, reuse });
+      const res = await call({ type: "tokenize", text, kind: el.tokKind.value, vocabSize: Math.min(65536, int(el.vocabSize.value, 2, 512)), reuse });
       state.tok = res.stats;
       state.hasData = true;
       if (!res.stats.reused) resetModel();
@@ -289,19 +276,19 @@
   // ---------------------------------------------------------------------------
   // Step 2: architecture
   // ---------------------------------------------------------------------------
-  fillSelect(el.aLayers, LAYERS, null, 2);
-  fillSelect(el.aWidth, WIDTHS, null, 64);
-  fillSelect(el.aHeads, HEADS, null, 4);
-  fillSelect(el.aCtx, CONTEXTS, null, 64);
+  el.aLayers.value = 2; el.aWidth.value = 64; el.aHeads.value = 4; el.aCtx.value = 64;
 
   function archCfg() {
-    return { L: +el.aLayers.value, C: +el.aWidth.value, NH: +el.aHeads.value, T: +el.aCtx.value };
+    return { L: int(el.aLayers.value, 1, 2), C: int(el.aWidth.value, 1, 64), NH: int(el.aHeads.value, 1, 4), T: int(el.aCtx.value, 1, 64) };
   }
 
-  function syncHeads(widthSel, headSel) {
-    const C = +widthSel.value;
-    [...headSel.options].forEach(o => { o.disabled = C % +o.value !== 0; });
-    if (headSel.selectedOptions[0].disabled) headSel.value = [...headSel.options].reverse().find(o => !o.disabled).value;
+  // The width must split evenly between the attention heads. If it does not,
+  // use the nearest number of heads below that does.
+  function syncHeads(widthIn, headIn) {
+    const C = int(widthIn.value, 1, 64);
+    let NH = Math.min(int(headIn.value, 1, 1), C);
+    while (C % NH) NH--;
+    if (String(NH) !== headIn.value) headIn.value = NH;
   }
 
   ARCH_PRESETS.forEach((p, i) => {
@@ -337,7 +324,7 @@
 
   function updateArchSummary() {
     const c = archCfg();
-    const V = state.tok ? state.tok.vocab : +el.vocabSize.value;
+    const V = state.tok ? state.tok.vocab : int(el.vocabSize.value, 2, 512);
     const n = paramCount({ ...c, V });
     el.archSummary.innerHTML = `This network has <strong>${n.toLocaleString()}</strong> weights (GPT-2 small has 124 million; big models have hundreds of billions).${archDiagram(c, V)}`;
     updateStudentSummary();
@@ -391,10 +378,10 @@
   // Step 3: pre-training
   // ---------------------------------------------------------------------------
   function trainOpts(steps) {
-    const B = +el.tBatch.value;
+    const B = int(el.tBatch.value, 1, 16);
     return {
-      steps: Math.max(1, Math.floor(steps)), B, lr: +el.tLr.value, warmup: Math.max(0, +el.tWarmup.value || 0),
-      wd: +el.tWd.value, evalEvery: Math.max(10, Math.round(steps / 40)), evalRows: Math.max(B, 32),
+      steps: Math.max(1, Math.floor(steps)), B, lr: Math.max(0, +el.tLr.value || 0.003), warmup: Math.max(0, +el.tWarmup.value || 0),
+      wd: Math.max(0, +el.tWd.value || 0), evalEvery: Math.max(10, Math.round(steps / 40)), evalRows: Math.max(B, 32),
     };
   }
 
@@ -678,15 +665,16 @@
   // Step 4: generation
   // ---------------------------------------------------------------------------
   function genSettings() {
-    return { temp: +el.genTemp.value / 10, topK: TOPK[+el.genTopk.value], n: LENGTHS[+el.genLen.value] };
+    return { temp: +el.genTemp.value / 10, topK: int(el.genTopk.value, 0, 0), topP: +el.genTopp.value / 100, n: int(el.genLen.value, 1, 200) };
   }
   function syncGenLabels() {
     const s = genSettings();
     el.genTempVal.textContent = s.temp === 0 ? "0 (always top)" : s.temp.toFixed(1);
     el.genTopkVal.textContent = s.topK ? s.topK : "off";
-    el.genLenVal.textContent = `${s.n} tokens`;
+    el.genToppVal.textContent = s.topP >= 1 ? "off" : s.topP.toFixed(2);
+    el.genLenVal.textContent = `${s.n.toLocaleString()} tokens`;
   }
-  [el.genTemp, el.genTopk, el.genLen].forEach(x => x.addEventListener("input", syncGenLabels));
+  [el.genTemp, el.genTopk, el.genTopp, el.genLen].forEach(x => x.addEventListener("input", syncGenLabels));
   syncGenLabels();
 
   el.genForm.addEventListener("submit", async (e) => {
@@ -739,9 +727,7 @@
   // ---------------------------------------------------------------------------
   // Step 5: distillation
   // ---------------------------------------------------------------------------
-  fillSelect(el.sLayers, LAYERS.slice(0, 4), null, 1);
-  fillSelect(el.sWidth, WIDTHS.slice(0, 5), null, 32);
-  fillSelect(el.sHeads, HEADS, null, 2);
+  el.sLayers.value = 1; el.sWidth.value = 32; el.sHeads.value = 2;
   syncHeads(el.sWidth, el.sHeads);
 
   STUDENT_PRESETS.forEach((p, i) => {
@@ -763,7 +749,7 @@
     updateStudentSummary();
   }));
 
-  function studentCfg() { return { L: +el.sLayers.value, C: +el.sWidth.value, NH: +el.sHeads.value }; }
+  function studentCfg() { return { L: int(el.sLayers.value, 1, 1), C: int(el.sWidth.value, 1, 32), NH: int(el.sHeads.value, 1, 2) }; }
   function distillMode() { return document.querySelector("input[name=d-mode]:checked").value; }
   document.querySelectorAll("input[name=d-mode]").forEach(r => r.addEventListener("change", updateStudentSummary));
   el.dTau.addEventListener("change", updateStudentSummary);
@@ -790,12 +776,12 @@
     state.distilling = true;
     refreshButtons();
     const steps = Math.max(1, +el.dSteps.value || 1);
-    const B = +el.tBatch.value;
+    const B = int(el.tBatch.value, 1, 16);
     const mode = distillMode();
     try {
       const res = await call({
         type: "train", distill: true, resume, student: studentCfg(),
-        opts: { mode, tau: +el.dTau.value, steps, B, lr: 0.003, warmup: 20, wd: 0.1, evalEvery: Math.max(10, Math.round(steps / 40)), evalRows: Math.max(B, 32) },
+        opts: { mode, tau: Math.max(0.05, +el.dTau.value || 1), steps, B, lr: 0.003, warmup: 20, wd: 0.1, evalEvery: Math.max(10, Math.round(steps / 40)), evalRows: Math.max(B, 32) },
       });
       state.student = { ...res.info, val: state.student && state.student.val };
       state.distillPaused = !res.finished;

@@ -15,6 +15,7 @@
     <a href="index.html">🎲 Build a tiny LLM</a>
     <a href="train.html" aria-current="page">🧠 Train a neural LLM (advanced)</a>
     <a href="rag.html">📚 Chat with a book (real AI)</a>
+    <a href="https://github.com/Hardy02/Anything-to-llm/releases/latest" target="_blank" rel="noopener" title="Download the offline app for Windows, Mac or Linux">💻 Desktop app (offline, faster)</a>
   </nav>
 
   <header class="site-header">
@@ -40,7 +41,7 @@
       </div>
 
       <div class="tab-panel" data-panel="paste">
-        <textarea id="text-input" spellcheck="false" placeholder="Paste a book, song lyrics, code, anything. A neural network needs more text than the counting model: 100,000 characters or more works best. Up to 20 million characters."></textarea>
+        <textarea id="text-input" spellcheck="false" placeholder="Paste a book, song lyrics, code, anything. A neural network needs more text than the counting model: 100,000 characters or more works best. There is no size limit: only your computer's memory."></textarea>
       </div>
       <div class="tab-panel hidden" data-panel="upload">
         <label class="dropzone" id="dropzone">
@@ -67,13 +68,8 @@
         </div>
         <div class="field" id="vocab-field">
           <label for="vocab-size">Vocabulary size</label>
-          <select id="vocab-size">
-            <option value="256">256 tokens</option>
-            <option value="512" selected>512 tokens</option>
-            <option value="1024">1,024 tokens</option>
-            <option value="2048">2,048 tokens</option>
-            <option value="4096">4,096 tokens</option>
-          </select>
+          <input type="number" id="vocab-size" min="2" max="65536" step="1" value="512" list="vocab-list">
+          <datalist id="vocab-list"><option value="256"><option value="512"><option value="1024"><option value="2048"><option value="4096"><option value="8192"><option value="16384"><option value="32768"></datalist>
         </div>
       </div>
       <p class="setting-help">Byte-pair encoding starts with single characters, then keeps joining the pair of neighbouring tokens that is most common, until the vocabulary is full. Common words become one token; rare words are split into pieces. A bigger vocabulary means fewer tokens per text, but a bigger, slower output layer.</p>
@@ -98,10 +94,10 @@
       </div>
       <div class="presets" id="arch-presets"></div>
       <div class="grid-4">
-        <div class="field"><label for="a-layers">Layers (transformer blocks)</label><select id="a-layers"></select></div>
-        <div class="field"><label for="a-width">Width (numbers per token)</label><select id="a-width"></select></div>
-        <div class="field"><label for="a-heads">Attention heads</label><select id="a-heads"></select></div>
-        <div class="field"><label for="a-ctx">Context (tokens it can see)</label><select id="a-ctx"></select></div>
+        <div class="field"><label for="a-layers">Layers (transformer blocks)</label><input type="number" id="a-layers" min="1" step="1"></div>
+        <div class="field"><label for="a-width">Width (numbers per token)</label><input type="number" id="a-width" min="1" step="1"></div>
+        <div class="field"><label for="a-heads">Attention heads</label><input type="number" id="a-heads" min="1" step="1"></div>
+        <div class="field"><label for="a-ctx">Context (tokens it can see)</label><input type="number" id="a-ctx" min="1" step="1"></div>
       </div>
       <div class="arch-summary" id="arch-summary"></div>
       <div class="train-bar">
@@ -117,11 +113,11 @@
         <h2>Pre-train it: gradient descent on the cross-entropy loss</h2>
       </div>
       <div class="grid-5">
-        <div class="field"><label for="t-steps">Steps</label><input type="number" id="t-steps" min="1" max="100000" value="500"></div>
-        <div class="field"><label for="t-batch">Batch size</label><select id="t-batch"><option>4</option><option>8</option><option selected>16</option><option>32</option></select></div>
-        <div class="field"><label for="t-lr">Learning rate</label><select id="t-lr"><option value="0.0003">0.0003</option><option value="0.001">0.001</option><option value="0.002">0.002</option><option value="0.003" selected>0.003</option><option value="0.006">0.006</option></select></div>
-        <div class="field"><label for="t-warmup">Warm-up steps</label><input type="number" id="t-warmup" min="0" max="10000" value="30"></div>
-        <div class="field"><label for="t-wd">Weight decay</label><select id="t-wd"><option value="0">0</option><option value="0.01">0.01</option><option value="0.1" selected>0.1</option></select></div>
+        <div class="field"><label for="t-steps">Steps</label><input type="number" id="t-steps" min="1" value="500"></div>
+        <div class="field"><label for="t-batch">Batch size</label><input type="number" id="t-batch" min="1" step="1" value="16"></div>
+        <div class="field"><label for="t-lr">Learning rate</label><input type="number" id="t-lr" min="0" step="any" value="0.003"></div>
+        <div class="field"><label for="t-warmup">Warm-up steps</label><input type="number" id="t-warmup" min="0" value="30"></div>
+        <div class="field"><label for="t-wd">Weight decay</label><input type="number" id="t-wd" min="0" step="any" value="0.1"></div>
       </div>
       <p class="setting-help">Each step takes a <em>batch</em> of random pieces of the training text. For every position, the model gives a probability to every possible next token. The loss is the average of −log₂(probability of the token that really came next). Backpropagation finds how each weight changes the loss, and the AdamW optimiser moves every weight a little bit downhill. The learning rate warms up, then slowly drops (cosine schedule).</p>
       <div class="train-bar">
@@ -191,17 +187,22 @@
             </div>
             <div class="setting">
               <label for="gen-temp">Temperature <span class="val" id="gen-temp-val">0.8</span></label>
-              <input type="range" id="gen-temp" min="0" max="20" value="8">
+              <input type="range" id="gen-temp" min="0" max="50" value="8">
               <p class="setting-help">0 always picks the most likely token. 1 samples from the model's real beliefs. Higher is wilder.</p>
             </div>
             <div class="setting">
               <label for="gen-topk">Top-k <span class="val" id="gen-topk-val">off</span></label>
-              <input type="range" id="gen-topk" min="0" max="6" value="0">
-              <p class="setting-help">Only pick from the k most likely tokens.</p>
+              <input type="number" id="gen-topk" min="0" step="1" value="0">
+              <p class="setting-help">Only pick from the k most likely tokens. 0 turns it off.</p>
+            </div>
+            <div class="setting">
+              <label for="gen-topp">Top-p (nucleus) <span class="val" id="gen-topp-val">off</span></label>
+              <input type="range" id="gen-topp" min="1" max="100" value="100">
+              <p class="setting-help">Only pick from the smallest group of most likely tokens whose chances add up to p. 1.00 turns it off.</p>
             </div>
             <div class="setting">
               <label for="gen-len">Length <span class="val" id="gen-len-val">200 tokens</span></label>
-              <input type="range" id="gen-len" min="1" max="8" value="4">
+              <input type="number" id="gen-len" min="1" step="1" value="200">
             </div>
           </div>
           <div class="panel">
@@ -221,11 +222,11 @@
       <p class="setting-help card-intro">In <strong>distillation</strong>, a small <em>student</em> model learns from the big <em>teacher</em> you just trained. Instead of only learning the one token that really came next, the student learns the teacher's whole probability distribution, using the cross-entropy between the two distributions as its loss. That gives it much more information per token.</p>
       <div class="presets" id="student-presets"></div>
       <div class="grid-5">
-        <div class="field"><label for="s-layers">Student layers</label><select id="s-layers"></select></div>
-        <div class="field"><label for="s-width">Student width</label><select id="s-width"></select></div>
-        <div class="field"><label for="s-heads">Student heads</label><select id="s-heads"></select></div>
-        <div class="field"><label for="d-steps">Steps</label><input type="number" id="d-steps" min="1" max="100000" value="300"></div>
-        <div class="field"><label for="d-tau">Temperature τ</label><select id="d-tau"><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select></div>
+        <div class="field"><label for="s-layers">Student layers</label><input type="number" id="s-layers" min="1" step="1"></div>
+        <div class="field"><label for="s-width">Student width</label><input type="number" id="s-width" min="1" step="1"></div>
+        <div class="field"><label for="s-heads">Student heads</label><input type="number" id="s-heads" min="1" step="1"></div>
+        <div class="field"><label for="d-steps">Steps</label><input type="number" id="d-steps" min="1" value="300"></div>
+        <div class="field"><label for="d-tau">Temperature τ</label><input type="number" id="d-tau" min="0.05" step="any" value="1"></div>
       </div>
       <fieldset class="radio-group">
         <legend>Loss function</legend>
@@ -259,7 +260,7 @@
         <span class="step">6</span>
         <h2>Save or load a model</h2>
       </div>
-      <p class="setting-help card-intro">A model is just its settings, its tokenizer, and a long list of numbers (the weights). Download it to keep it, and load it later to generate text or to keep training.</p>
+      <p class="setting-help card-intro">A model is just its settings, its tokenizer, and a long list of numbers (the weights). Download it to keep it, and load it later to generate text or to keep training. You can also import the file into the <a href="https://github.com/Hardy02/Anything-to-llm/releases/latest" target="_blank" rel="noopener">desktop app</a>, which trains much faster, has no size limits, and can export the model for LM Studio, Ollama and Hugging Face.</p>
       <div class="train-bar">
         <button class="btn ghost" id="save-teacher" disabled>Download pre-trained model</button>
         <button class="btn ghost" id="save-student" disabled>Download student</button>
@@ -333,7 +334,7 @@
   </footer>
 
   <script src="samples.js?v=3"></script>
-  <script src="nn-model.js?v=1"></script>
-  <script src="train.js?v=1"></script>
+  <script src="nn-model.js?v=2"></script>
+  <script src="train.js?v=2"></script>
 </body>
 </html>

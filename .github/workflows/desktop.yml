@@ -1,0 +1,66 @@
+name: Desktop app installers
+
+# Builds the Windows, macOS and Linux installers.
+# On the default branch (or when run by hand), it also publishes them as a GitHub release.
+on:
+  push:
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pillow
+      - name: Build the installer
+        run: python build/build.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+          path: desktop/dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_name == github.event.repository.default_branch || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER=$(grep -oP '__version__ = "\K[^"]+' desktop/anything_llm/__init__.py)
+          TAG="desktop-v$VER"
+          NOTES="Download the installer for your computer below, run it, and open **Anything to LLM**.
+
+          - **Windows 10/11:** AnythingToLLM-Setup-Windows-x64.exe. If Windows SmartScreen warns you, click *More info*, then *Run anyway*.
+          - **Mac (M1 or newer):** AnythingToLLM-macOS-AppleSilicon.dmg. Read *READ ME FIRST* inside it.
+          - **Linux:** AnythingToLLM-Linux-x64.tar.gz. Unpack it and run install.sh.
+
+          See desktop/README.md for details."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Anything to LLM desktop $VER" --notes "$NOTES" --target "$GITHUB_SHA"
+          fi
