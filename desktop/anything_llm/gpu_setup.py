@@ -18,13 +18,23 @@ from pathlib import Path
 
 from . import engine as E
 
-# Newest CUDA first. If an index has no PyTorch for this computer, the next one is tried.
-INDEXES = ["https://download.pytorch.org/whl/cu130", "https://download.pytorch.org/whl/cu128", "https://download.pytorch.org/whl/cu126"]
+# The CUDA builds of PyTorch, newest first: (index, the CUDA version the NVIDIA driver must
+# support, the oldest graphics card generation (compute capability) the build supports).
+# CUDA 13 needs a recent driver (580 or newer) and a card from 2018 or later (Turing, GTX 16xx / RTX 20xx).
+# Older cards (for example a GTX 10xx) need CUDA 12.6 or older.
+BUILDS = [
+    ("https://download.pytorch.org/whl/cu130", 13.0, 7.5),
+    ("https://download.pytorch.org/whl/cu128", 12.8, 7.0),
+    ("https://download.pytorch.org/whl/cu126", 12.6, 5.0),
+    ("https://download.pytorch.org/whl/cu124", 12.4, 5.0),
+    ("https://download.pytorch.org/whl/cu121", 12.1, 5.0),
+    ("https://download.pytorch.org/whl/cu118", 11.8, 3.7),
+]
 
 HELPER = r'''
 import hashlib, html, json, os, re, shutil, subprocess, sys, time, urllib.request, urllib.error
 pid, py, log_path, done_path, relaunch = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], json.loads(sys.argv[5])
-INDEXES, dl_dir = json.loads(sys.argv[6]), sys.argv[7]
+BUILDS, dl_dir = json.loads(sys.argv[6]), sys.argv[7]
 os.makedirs(dl_dir, exist_ok=True)
 logf = open(log_path, "a", encoding="utf-8")
 
@@ -165,48 +175,101 @@ for _ in range(240):
         break
     time.sleep(0.5)
 
+def gpu_info():
+    """The graphics card's name and compute capability, and the newest CUDA version its driver supports."""
+    info = {"name": None, "cc": None, "driver": None, "cuda": None}
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,compute_cap,driver_version", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[0]
+        name, cc, drv = [x.strip() for x in out.split(",")]
+        info.update(name=name, driver=drv)
+        try:
+            info["cc"] = float(cc)
+        except ValueError:
+            pass
+    except Exception as e:
+        say(f"  (Could not read the graphics card details: {e})")
+    try:
+        m = re.search(r"CUDA Version:\s*([0-9.]+)", subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=30).stdout)
+        if m:
+            info["cuda"] = float(m.group(1))
+    except Exception:
+        pass
+    return info
+
+def check_gpu():
+    """Loads the new PyTorch in a fresh Python and really runs a small calculation on the graphics card."""
+    code = ("import torch\n"
+            "ok = torch.cuda.is_available()\n"
+            "if ok:\n"
+            "    x = torch.randn(64, 64, device='cuda'); (x @ x).sum().item()\n"
+            "    print('OK', torch.version.cuda, torch.cuda.get_device_name(0))\n"
+            "else:\n"
+            "    print('NO', torch.version.cuda)\n")
+    r = subprocess.run([py, "-c", code], capture_output=True, text=True)
+    say("Check: " + (r.stdout.strip() or "failed"))
+    return r.stdout.strip().startswith("OK"), r.stderr.strip()[-800:]
+
 try:
-    wheel = None
-    for index in INDEXES:
-        say("Looking for PyTorch with CUDA at " + index + " ...")
+    g = gpu_info()
+    say(f"Graphics card: {g['name'] or 'unknown'} (compute capability {g['cc'] or 'unknown'}), "
+        f"driver {g['driver'] or 'unknown'}, supports CUDA up to {g['cuda'] or 'unknown'}")
+    builds = [b for b in BUILDS if (g["cuda"] is None or g["cuda"] >= b[1]) and (g["cc"] is None or g["cc"] >= b[2])]
+    if not builds:
+        finish(False, False, f"This graphics card ({g['name']}) or its driver is too old for PyTorch. "
+                             "Update the NVIDIA driver (from nvidia.com) and try again.")
+    if g["cuda"] is not None and g["cuda"] < 12.8:
+        say("Tip: a newer NVIDIA driver lets you use a newer, faster CUDA version. This install picks one that works with your driver now.")
+    last_error = "No CUDA build of PyTorch was found for this computer, or download.pytorch.org could not be reached."
+    tries = 0
+    for index, need_cuda, min_cc in builds:
+        if tries >= 3:
+            break
+        say("\nLooking for PyTorch with CUDA at " + index + " ...")
         try:
             found = find_wheel(index)
         except Exception as e:
             say(f"  Could not read it: {e}")
             continue
-        if found:
-            wheel = (index,) + found
-            break
-        say("  No PyTorch for this computer there.")
-    if not wheel:
-        finish(False, False, "No CUDA build of PyTorch was found for this computer, or download.pytorch.org could not be reached.")
-    index, ver, url, name, sha = wheel
-    size_hint = 3.5 * 2**30
-    free = shutil.disk_usage(dl_dir).free
-    if free < 2.5 * size_hint:
-        finish(False, False, f"Not enough free disk space: {free / 2**30:.1f} GB free, about {2.5 * size_hint / 2**30:.0f} GB needed. Free some space and try again.")
-    dest = os.path.join(dl_dir, name)
-    say(f"Downloading {name} (PyTorch {ver}). This can take a while.")
-    if not os.path.exists(dest):
-        download(url, dest, sha)
-    say("Installing...")
-    ok, tail = pip(["install", "--force-reinstall", "--no-deps", dest])
-    if ok:
-        # Any extra libraries that this PyTorch needs (from PyPI and the PyTorch index).
-        ok, tail = pip(["install", dest, "--extra-index-url", index])
-    if not ok:
-        finish(False, False, "pip could not install the downloaded file:\n" + tail)
-    check = subprocess.run([py, "-c", "import torch;print(torch.cuda.is_available(), torch.version.cuda)"], capture_output=True, text=True)
-    say("Check: " + (check.stdout.strip() or check.stderr.strip()[-500:]))
-    gpu = check.stdout.strip().startswith("True")
-    if gpu:
-        try:
-            os.remove(dest)          # no longer needed
-        except OSError:
-            pass
-        finish(True, True)
-    finish(False, False, "PyTorch with CUDA was installed, but it cannot use the graphics card. "
-                         "Update the NVIDIA driver (from nvidia.com or GeForce Experience) and try again.\n" + check.stderr[-1500:])
+        if not found:
+            say("  No PyTorch for this computer there.")
+            continue
+        tries += 1
+        ver, url, name, sha = found
+        # Only one big download is kept at a time.
+        for f in os.listdir(dl_dir):
+            if f.startswith("torch-") and not f.startswith(name):
+                try:
+                    os.remove(os.path.join(dl_dir, f))
+                except OSError:
+                    pass
+        size_hint = 3.5 * 2**30
+        free = shutil.disk_usage(dl_dir).free
+        if free < 2.5 * size_hint:
+            finish(False, False, f"Not enough free disk space: {free / 2**30:.1f} GB free, about {2.5 * size_hint / 2**30:.0f} GB needed. Free some space and try again.")
+        dest = os.path.join(dl_dir, name)
+        say(f"Downloading {name} (PyTorch {ver}). This can take a while.")
+        if not os.path.exists(dest):
+            download(url, dest, sha)
+        say("Installing...")
+        ok, tail = pip(["install", "--force-reinstall", "--no-deps", dest])
+        if ok:
+            # Any extra libraries that this PyTorch needs (from PyPI and the PyTorch index).
+            ok, tail = pip(["install", dest, "--extra-index-url", index])
+        if not ok:
+            last_error = "pip could not install the downloaded file:\n" + tail
+            continue
+        gpu, err = check_gpu()
+        if gpu:
+            try:
+                os.remove(dest)          # no longer needed
+            except OSError:
+                pass
+            finish(True, True)
+        say("  This CUDA version does not work with this graphics card or driver. Trying an older one...")
+        last_error = ("PyTorch with CUDA was installed, but it cannot use the graphics card. "
+                      "Updating the NVIDIA driver (from nvidia.com) may help.\n" + err)
+    finish(False, False, last_error)
 except SystemExit:
     raise
 except BaseException as e:
@@ -240,7 +303,7 @@ def start(relaunch_args=()):
         py = py[:-len("pythonw.exe")] + "python.exe"
     dl_dir = E.home_dir() / "downloads"
     args = [py, "-I", str(helper), str(os.getpid()), py, str(log), str(done), json.dumps(list(relaunch_args)),
-            json.dumps(INDEXES), str(dl_dir)]
+            json.dumps(BUILDS), str(dl_dir)]
     if os.name == "nt":
         subprocess.Popen(args, creationflags=subprocess.CREATE_NEW_CONSOLE, close_fds=True)
     else:
