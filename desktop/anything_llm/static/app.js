@@ -95,8 +95,12 @@
     for (const p of pts || []) if (p[0] > last) arr.push(p);
   }
 
+  // Re-draw every second while a job runs, so the "running for" time keeps moving.
+  setInterval(() => { if (S.job && S.job.running) renderJob(); }, 1000);
   function renderJob() {
     const j = S.job, running = !!(j && j.running);
+    if (running && !S.jobStart) S.jobStart = Date.now();
+    if (!running) S.jobStart = null;
     $("side-job").classList.toggle("hidden", !running);
     if (running) {
       $("side-job-label").textContent = (j.kind === "train" ? "Training: " : "Preparing: ") + j.status;
@@ -119,7 +123,15 @@
     $("train-bar").classList.toggle("hidden", !training);
     if (training) $("train-fill").style.width = (100 * (j.progress || 0)).toFixed(2) + "%";
     if (j && j.kind === "train") {
-      $("train-note").innerHTML = j.error ? `<span class="warn">${esc(j.error)}</span>` : esc(j.status) + (training && j.eta_s != null ? ` · about ${fmtT(j.eta_s)} left` : "");
+      if (j.error) {
+        $("train-note").innerHTML = `<span class="warn">Training stopped with an error: ${esc(j.error)}</span> <button class="btn small" data-logs>Open the logs folder</button>`;
+      } else {
+        const secs = training && S.jobStart ? Math.round((Date.now() - S.jobStart) / 1000) : null;
+        $("train-note").innerHTML = esc(j.status) + (training && j.eta_s != null ? ` · about ${fmtT(j.eta_s)} left` : "") +
+          (secs != null ? ` <span class="muted">(running for ${fmtT(secs)})</span>` : "") +
+          (j.warning ? `<div class="warn small">${esc(j.warning)}</div>` : "");
+      }
+      const lb = $("train-note").querySelector("[data-logs]"); if (lb) lb.onclick = () => api("open_folder", { logs: true }).catch(fail);
     }
     const m = S.state && S.state.model;
     $("train-btn").textContent = m && m.step > 0 ? "Train more" : "Start training";
@@ -288,7 +300,9 @@
     };
   }
   $("train-btn").addEventListener("click", async () => {
-    try { await api("train", { settings: trainSettings() }); } catch (e) { fail(e); }
+    S.jobStart = Date.now();
+    $("train-note").textContent = "Starting…";
+    try { await api("train", { settings: trainSettings() }); } catch (e) { fail(e); $("train-note").innerHTML = `<span class="warn">${esc(e.message)}</span>`; }
   });
   $("stop-btn").addEventListener("click", () => { api("stop", {}).catch(fail); $("train-note").textContent = "Saving…"; });
   $("more-files").addEventListener("change", async (e) => {
