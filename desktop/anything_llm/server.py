@@ -42,6 +42,21 @@ def open_in_file_manager(path: Path):
         subprocess.Popen(["xdg-open", str(path)])
 
 
+def _clean(o):
+    """JSON has no NaN or infinity: send them as null, so the page can always read the message."""
+    if isinstance(o, float):
+        return o if o == o and o not in (float("inf"), float("-inf")) else None
+    if isinstance(o, dict):
+        return {k: _clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_clean(v) for v in o]
+    return o
+
+
+def dumps(o) -> str:
+    return json.dumps(_clean(o), default=str)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "AnythingToLLM"
@@ -65,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, obj, code=200):
-        self._send(code, json.dumps(obj).encode())
+        self._send(code, dumps(obj).encode())
 
     def _err(self, msg, code=400):
         self._json({"error": msg}, code)
@@ -130,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not evs:
                     self.wfile.write(b": ping\n\n")
                 for s, ev in evs:
-                    self.wfile.write(f"id: {s}\ndata: {json.dumps(ev)}\n\n".encode())
+                    self.wfile.write(f"id: {s}\ndata: {dumps(ev)}\n\n".encode())
                 after = seq
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
@@ -220,7 +235,11 @@ class Handler(BaseHTTPRequestHandler):
             shutil.rmtree(p.parent, ignore_errors=True)
             return {"name": name}
         if path == "/api/open_folder":
-            target = E.models_dir() / b["name"] if b.get("name") else Path(b["path"]) if b.get("path") else E.home_dir()
+            if b.get("logs"):
+                target = E.home_dir() / "logs"
+                target.mkdir(exist_ok=True)
+            else:
+                target = E.models_dir() / b["name"] if b.get("name") else Path(b["path"]) if b.get("path") else E.home_dir()
             open_in_file_manager(target)
             return {"ok": True}
         if path == "/api/install_gpu":
@@ -253,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"{len(data):X}\r\n".encode() + data + b"\r\n")
         try:
             for d in it:
-                chunk((json.dumps(d) + "\n").encode())
+                chunk((dumps(d) + "\n").encode())
                 self.wfile.flush()
             chunk(b'{"done":true}\n')
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):

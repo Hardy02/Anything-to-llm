@@ -593,9 +593,11 @@ class Engine:
                 self.job["status"] = self.job.get("final") or "Done."
             except InterruptedError as e:
                 self.job["status"] = str(e) or "Stopped."
-            except Exception as e:  # report every error to the page
+            except BaseException as e:  # report every error to the page
                 import traceback
+                log(f"{kind} job failed:")
                 traceback.print_exc()
+                sys.stderr.flush()
                 self.job["error"] = f"{type(e).__name__}: {e}"
                 self.job["status"] = "Error."
                 if isinstance(e, torch.cuda.OutOfMemoryError if hasattr(torch.cuda, "OutOfMemoryError") else RuntimeError) or "out of memory" in str(e).lower():
@@ -746,17 +748,22 @@ class Engine:
             return x.to(dev), y.to(dev)
 
         @torch.no_grad()
-        def evaluate():
+        def evaluate(n_batches=None, label=None):
             if val is None:
                 return None
             model.eval()
+            n = n_batches or s.eval_batches
             tot = 0.0
-            for _ in range(s.eval_batches):
-                x, y = batch(val, min(s.batch_size, 64))
+            for k in range(n):
+                if self._stop.is_set():
+                    break
+                if label:
+                    self._progress(0.0, f"{label} (part {k + 1} of {n})…")
+                x, y = batch(val, min(s.batch_size, 16))
                 with autocast():
                     tot += F.cross_entropy(model(x).float().view(-1, c.vocab_size), y.view(-1)).item()
             model.train()
-            return tot / s.eval_batches / math.log(2)   # bits per token
+            return tot / max(1, k + 1) / math.log(2)   # bits per token
 
         start_step = int(meta.get("step", 0))
         tokens_seen = int(meta.get("tokens_seen", 0))
@@ -775,10 +782,15 @@ class Engine:
         step = start_step
         ema = None
         self.job.update({"device": dev, "precision": prec, "start_step": start_step, "end_step": end_step})
+        log(f"Training {md.path.name}: {s.steps} steps, batch {s.batch_size}x{s.grad_accum}, context {T_eff}, "
+            f"{model.n_params():,} weights, device {dev}, {prec}, {torch.get_num_threads()} CPU threads")
         if step == 0 and not self.history["val"]:
-            v = evaluate()
+            # A quick first measurement, so the chart has a starting point.
+            v = evaluate(3, "Measuring the loss before training")
             if v is not None:
                 self.history["val"].append([0, v]); last_val = v
+        self._progress(0.0, f"Running training step {step + 1:,}… (the first step is the slowest)")
+        t0 = t_last = time.time()
         stopped = False
         for i in range(s.steps):
             if self._stop.is_set():
@@ -830,6 +842,12 @@ class Engine:
                                  "tok_per_s": rate, "eta_s": eta, "elapsed_s": now - t0, "tokens_seen": tokens_seen})
                 self.events.emit({"type": "train", "job": self._job_public(),
                                   "train": self.history["train"][-50:], "val": self.history["val"][-10:]}, throttle="train")
+            if i == 2:
+                per = (time.time() - t0) / 3
+                log(f"  {per:.2f} s per step")
+                if per * s.steps > 4 * 3600:
+                    self.job["warning"] = (f"Each step takes about {per:.1f} s here, so {s.steps:,} steps will take about {_dur(per * s.steps)}. "
+                                           "For a faster run, use a smaller model, a smaller batch or a shorter context, or a GPU.")
             if step % s.save_every == 0:
                 with self.lock:
                     self.save(opt, {"step": step, "tokens_seen": tokens_seen, "best_val": best_val, "last_val": last_val})
@@ -935,6 +953,11 @@ class Engine:
     def import_folder(self, folder: Path, name: str | None = None) -> str:
         """Imports a Hugging Face GPT-2 folder (config.json + model.safetensors + tokenizer.json) or a zip of one."""
         return import_hf_folder(Path(folder), name)
+
+
+def log(msg: str):
+    """Writes a line to the app's log (logs/app.log when the app has no console)."""
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
 
 
 class _null:

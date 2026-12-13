@@ -1,7 +1,12 @@
 """Installs the NVIDIA (CUDA) version of PyTorch, so training runs on the graphics card.
 
 The app cannot replace PyTorch while it is using it, so it closes first. A
-helper window downloads the CUDA version (about 2.5 GB), then opens the app again.
+helper window downloads the CUDA version (about 2.5 to 3.5 GB), then opens
+the app again.
+
+The download is done here, not by pip, so that it can continue where it
+stopped if the connection drops (also after a restart), and its checksum is
+checked before anything is installed.
 """
 from __future__ import annotations
 
@@ -13,13 +18,21 @@ from pathlib import Path
 
 from . import engine as E
 
-# Newest CUDA first. pip tries the next one if a version is not offered for this computer.
+# Newest CUDA first. If an index has no PyTorch for this computer, the next one is tried.
 INDEXES = ["https://download.pytorch.org/whl/cu130", "https://download.pytorch.org/whl/cu128", "https://download.pytorch.org/whl/cu126"]
 
 HELPER = r'''
-import json, os, subprocess, sys, time
-pid, py, log, done, relaunch = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], json.loads(sys.argv[5])
-INDEXES = json.loads(sys.argv[6])
+import hashlib, html, json, os, re, shutil, subprocess, sys, time, urllib.request, urllib.error
+pid, py, log_path, done_path, relaunch = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], json.loads(sys.argv[5])
+INDEXES, dl_dir = json.loads(sys.argv[6]), sys.argv[7]
+os.makedirs(dl_dir, exist_ok=True)
+logf = open(log_path, "a", encoding="utf-8")
+
+def say(msg="", end="\n"):
+    print(msg, end=end, flush=True)
+    if end == "\n":
+        logf.write(time.strftime("%H:%M:%S ") + str(msg) + "\n"); logf.flush()
+
 def alive(p):
     if os.name == "nt":
         out = subprocess.run(["tasklist", "/FI", f"PID eq {p}", "/NH"], capture_output=True, text=True).stdout
@@ -28,33 +41,178 @@ def alive(p):
         os.kill(p, 0); return True
     except OSError:
         return False
-print("Anything to LLM: installing GPU (CUDA) support. This downloads about 2.5 GB.")
-print("Waiting for the app to close...")
-for _ in range(120):
-    if not alive(pid): break
-    time.sleep(0.5)
-def pip(args, lf):
-    cmd = [py, "-m", "pip", "--disable-pip-version-check", "--no-input"] + args
-    print("\n> " + " ".join(cmd) + "\n", flush=True)
-    lf.write("> " + " ".join(cmd) + "\n")
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    for line in p.stdout:
-        print(line, end="", flush=True); lf.write(line)
-    return p.wait() == 0
-ok = False
-with open(log, "a", encoding="utf-8") as lf:
-    for index in INDEXES:
-        if pip(["install", "--upgrade", "--force-reinstall", "--no-deps", "torch", "--index-url", index], lf):
-            ok = pip(["install", "--upgrade", "torch", "--index-url", index, "--extra-index-url", "https://pypi.org/simple"], lf)
+
+def finish(ok, gpu, error=""):
+    with open(done_path, "w", encoding="utf-8") as f:
+        json.dump({"ok": ok, "gpu": gpu, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "error": error[-3000:]}, f)
+    if ok and gpu:
+        say("\nDone. GPU support is installed. Opening Anything to LLM again...")
+        time.sleep(2)
+    else:
+        say("\nGPU support was NOT installed: " + error)
+        say("The app still works on the CPU. The details are in: " + log_path)
+        say("If the download was cut off, try again: it continues where it stopped.")
+        try:
+            input("\nPress Enter to close this window and open the app again.")
+        except Exception:
+            time.sleep(60)
+    pyw = py[:-len("python.exe")] + "pythonw.exe" if os.name == "nt" and py.lower().endswith("python.exe") else py
+    subprocess.Popen([pyw, "-m", "anything_llm"] + relaunch, close_fds=True)
+    sys.exit(0)
+
+def wheel_tags():
+    v = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    if os.name == "nt":
+        plat = ("win_amd64",)
+    elif sys.platform.startswith("linux"):
+        plat = ("manylinux", "linux_x86_64")
+    else:
+        plat = ("macosx",)
+    return v, plat
+
+def find_wheel(index):
+    """Reads the package index page and returns (url, filename, sha256) of the newest torch wheel for this computer."""
+    from pip._vendor.packaging.version import Version
+    req = urllib.request.Request(index.rstrip("/") + "/torch/", headers={"User-Agent": "anything-to-llm"})
+    page = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", "replace")
+    cp, plats = wheel_tags()
+    best = None
+    for href in re.findall(r'href="([^"]+)"', page):
+        href = html.unescape(href)
+        url, _, frag = href.partition("#")
+        name = urllib.request.unquote(url.rsplit("/", 1)[-1])
+        if not name.endswith(".whl") or f"-{cp}-{cp}-" not in name or not any(p in name for p in plats):
+            continue
+        if "x86_64" not in name and "amd64" not in name:
+            continue
+        try:
+            ver = Version(name.split("-")[1])
+        except Exception:
+            continue
+        if ver.is_prerelease:
+            continue
+        sha = frag.split("=", 1)[1] if frag.startswith("sha256=") else None
+        if not url.startswith("http"):
+            url = urllib.request.urljoin(index.rstrip("/") + "/torch/", url)
+        if best is None or ver > best[0]:
+            best = (ver, url, name, sha)
+    return best
+
+def download(url, dest, sha):
+    """Downloads with resume. Keeps trying through dropped connections."""
+    part = dest + ".part"
+    total = None
+    fails = 0
+    while True:
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        req = urllib.request.Request(url, headers={"User-Agent": "anything-to-llm", **({"Range": f"bytes={have}-"} if have else {})})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                if have and r.status != 206:      # the server does not resume: start again
+                    have = 0
+                length = int(r.headers.get("Content-Length") or 0)
+                total = have + length if length else total
+                mode = "ab" if have else "wb"
+                t0, got0 = time.time(), have
+                with open(part, mode) as f:
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        f.write(chunk); have += len(chunk)
+                        el = max(1e-6, time.time() - t0)
+                        rate = (have - got0) / el / 2**20
+                        pct = f"{100 * have / total:5.1f}%" if total else ""
+                        say(f"\r  {have / 2**30:6.2f} GB {('of %.2f GB' % (total / 2**30)) if total else ''}  {pct}  {rate:5.1f} MB/s   ", end="")
+            print()
+            if total and have < total:
+                raise IOError(f"the connection closed early ({have:,} of {total:,} bytes)")
             break
-check = subprocess.run([py, "-c", "import torch;print(torch.cuda.is_available())"], capture_output=True, text=True)
-gpu = check.stdout.strip() == "True"
-with open(done, "w", encoding="utf-8") as f:
-    json.dump({"ok": ok, "gpu": gpu, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "error": check.stderr[-2000:]}, f)
-print("\nDone." if ok and gpu else "\nSomething went wrong (see above). The app will still work on the CPU.")
-pyw = py.replace("python.exe", "pythonw.exe") if os.name == "nt" else py
-subprocess.Popen([pyw, "-m", "anything_llm"] + relaunch, close_fds=True)
-time.sleep(3 if ok and gpu else 30)
+        except (urllib.error.URLError, OSError, IOError) as e:
+            fails += 1
+            print()
+            if isinstance(e, urllib.error.HTTPError) and e.code == 416:   # already complete
+                break
+            if fails > 40:
+                raise RuntimeError(f"the download kept failing ({e})")
+            wait = min(60, 3 * fails)
+            say(f"  The download was interrupted ({e}). Trying again in {wait} s (attempt {fails + 1})...")
+            time.sleep(wait)
+    if sha:
+        say("  Checking the file...")
+        h = hashlib.sha256()
+        with open(part, "rb") as f:
+            for b in iter(lambda: f.read(1 << 22), b""):
+                h.update(b)
+        if h.hexdigest() != sha:
+            os.remove(part)
+            raise RuntimeError("the downloaded file was damaged (checksum mismatch). Try again.")
+    os.replace(part, dest)
+
+def pip(args):
+    cmd = [py, "-m", "pip", "--disable-pip-version-check", "--no-input"] + args
+    say("> " + " ".join(cmd))
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    tail = []
+    for line in p.stdout:
+        print(line, end="", flush=True); logf.write(line); tail = (tail + [line])[-15:]
+    return p.wait() == 0, "".join(tail)
+
+say("Anything to LLM: installing NVIDIA GPU (CUDA) support.")
+say("Waiting for the app to close...")
+for _ in range(240):
+    if not alive(pid):
+        break
+    time.sleep(0.5)
+
+try:
+    wheel = None
+    for index in INDEXES:
+        say("Looking for PyTorch with CUDA at " + index + " ...")
+        try:
+            found = find_wheel(index)
+        except Exception as e:
+            say(f"  Could not read it: {e}")
+            continue
+        if found:
+            wheel = (index,) + found
+            break
+        say("  No PyTorch for this computer there.")
+    if not wheel:
+        finish(False, False, "No CUDA build of PyTorch was found for this computer, or download.pytorch.org could not be reached.")
+    index, ver, url, name, sha = wheel
+    size_hint = 3.5 * 2**30
+    free = shutil.disk_usage(dl_dir).free
+    if free < 2.5 * size_hint:
+        finish(False, False, f"Not enough free disk space: {free / 2**30:.1f} GB free, about {2.5 * size_hint / 2**30:.0f} GB needed. Free some space and try again.")
+    dest = os.path.join(dl_dir, name)
+    say(f"Downloading {name} (PyTorch {ver}). This can take a while.")
+    if not os.path.exists(dest):
+        download(url, dest, sha)
+    say("Installing...")
+    ok, tail = pip(["install", "--force-reinstall", "--no-deps", dest])
+    if ok:
+        # Any extra libraries that this PyTorch needs (from PyPI and the PyTorch index).
+        ok, tail = pip(["install", dest, "--extra-index-url", index])
+    if not ok:
+        finish(False, False, "pip could not install the downloaded file:\n" + tail)
+    check = subprocess.run([py, "-c", "import torch;print(torch.cuda.is_available(), torch.version.cuda)"], capture_output=True, text=True)
+    say("Check: " + (check.stdout.strip() or check.stderr.strip()[-500:]))
+    gpu = check.stdout.strip().startswith("True")
+    if gpu:
+        try:
+            os.remove(dest)          # no longer needed
+        except OSError:
+            pass
+        finish(True, True)
+    finish(False, False, "PyTorch with CUDA was installed, but it cannot use the graphics card. "
+                         "Update the NVIDIA driver (from nvidia.com or GeForce Experience) and try again.\n" + check.stderr[-1500:])
+except SystemExit:
+    raise
+except BaseException as e:
+    import traceback
+    logf.write(traceback.format_exc())
+    finish(False, False, f"{type(e).__name__}: {e}")
 '''
 
 
@@ -80,7 +238,9 @@ def start(relaunch_args=()):
     py = sys.executable
     if os.name == "nt" and py.lower().endswith("pythonw.exe"):
         py = py[:-len("pythonw.exe")] + "python.exe"
-    args = [py, str(helper), str(os.getpid()), py, str(log), str(done), json.dumps(list(relaunch_args)), json.dumps(INDEXES)]
+    dl_dir = E.home_dir() / "downloads"
+    args = [py, "-I", str(helper), str(os.getpid()), py, str(log), str(done), json.dumps(list(relaunch_args)),
+            json.dumps(INDEXES), str(dl_dir)]
     if os.name == "nt":
         subprocess.Popen(args, creationflags=subprocess.CREATE_NEW_CONSOLE, close_fds=True)
     else:
